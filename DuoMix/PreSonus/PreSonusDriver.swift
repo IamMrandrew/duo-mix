@@ -15,6 +15,7 @@ final class PreSonusDriver: MixerDriver {
     private var latestMeter: [Int: Double]?
     private var meterDeliveryTask: Task<Void, Never>?
     private var writableChannels = Set<Int>()
+    private var writableSends = [Int: Set<Int>]()
     private var deadline: Task<Void, Never>?
     private var keepAlive: Task<Void, Never>?
 
@@ -67,6 +68,7 @@ final class PreSonusDriver: MixerDriver {
         deadline = nil
         keepAlive = nil
         writableChannels.removeAll()
+        writableSends.removeAll()
         stopMetering()
         let old = connection
         connection = nil
@@ -82,6 +84,12 @@ final class PreSonusDriver: MixerDriver {
     func setMute(_ muted: Bool, channel: Int) {
         guard let peer = connection, writableChannels.contains(channel) else { return }
         send(PreSonusWire.parameter("mute", channel: channel, value: muted ? 1 : 0), to: peer)
+    }
+
+    func setSendLevel(_ value: Double, channel: Int, mix: Int) {
+        guard let peer = connection, writableSends[channel]?.contains(mix) == true,
+              (0...1).contains(value) else { return }
+        send(PreSonusWire.parameter("aux\(mix)", channel: channel, value: Float(value)), to: peer)
     }
 
     private func subscribe(to peer: NWConnection) {
@@ -203,6 +211,7 @@ final class PreSonusDriver: MixerDriver {
                             guard self.connection === peer else { return }
                             if case .snapshot(let channels) = event {
                                 self.writableChannels = Set(channels.map(\.id))
+                                self.writableSends = Dictionary(uniqueKeysWithValues: channels.map { ($0.id, Set($0.sends.keys)) })
                                 self.deadline?.cancel()
                                 self.deadline = nil
                                 self.startMetering(from: peer)

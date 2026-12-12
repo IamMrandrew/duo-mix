@@ -1,6 +1,58 @@
 import XCTest
 
 final class MixerSurfaceTests: XCTestCase {
+    func testSwitchToMixAdjustSendAndReturnToMain() throws {
+        let app = XCUIApplication()
+        app.launch()
+        continueAfterFailure = false
+        let selector = app.buttons["mix-selector"]
+        XCTAssertTrue(selector.waitForExistence(timeout: 8))
+        assertTouchSize(selector)
+        XCTAssertEqual(selector.value as? String, "Main")
+        let snare = app.buttons["channel-2"]
+        snare.tap()
+        let fader = app.descendants(matching: .any).matching(identifier: "fader-2").firstMatch
+        let mainPosition = try XCTUnwrap(fader.value as? String)
+        let mute = app.buttons["mute-2"]
+        let mainMute = try XCTUnwrap(mute.value as? String)
+
+        func choose(_ id: String) {
+            selector.tap()
+            let choice = app.buttons[id]
+            XCTAssertTrue(choice.waitForExistence(timeout: 3))
+            choice.tap()
+        }
+
+        choose("mix-1")
+        let destination = try XCTUnwrap(selector.value as? String)
+        XCTAssertTrue(destination.hasPrefix("Mix 1"))
+        XCTAssertTrue(snare.isSelected)
+        XCTAssertEqual(fader.label, "Snare send to \(destination)")
+        XCTAssertFalse(mute.exists)
+        let startPosition = try XCTUnwrap(fader.value as? String)
+        let startValue = try XCTUnwrap(Int(startPosition.dropLast()))
+        let start = fader.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        let end = fader.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: startValue < 50 ? 0.2 : 0.8))
+        start.press(forDuration: 0.1, thenDragTo: end)
+        let sendPosition = try XCTUnwrap(fader.value as? String)
+        XCTAssertNotEqual(sendPosition, startPosition)
+        let pad = app.descendants(matching: .any).matching(identifier: "fine-pad").firstMatch
+        if pad.exists {
+            XCTAssertEqual(pad.label, "Fine send for Snare to \(destination)")
+            XCTAssertEqual(pad.value as? String, sendPosition)
+        }
+        let screenshot = XCTAttachment(screenshot: app.screenshot())
+        screenshot.name = pad.exists ? "Tabletop mix send" : "Mix send"
+        screenshot.lifetime = .keepAlways
+        add(screenshot)
+        choose("mix-main")
+        XCTAssertEqual(selector.value as? String, "Main")
+        XCTAssertEqual(fader.value as? String, mainPosition)
+        XCTAssertEqual(mute.value as? String, mainMute)
+        choose("mix-1")
+        XCTAssertEqual(fader.value as? String, sendPosition)
+    }
+
     func testPracticeMixSelectionMuteFinePadAndBanking() {
         let app = XCUIApplication()
         app.launch()
@@ -21,7 +73,10 @@ final class MixerSurfaceTests: XCTestCase {
         XCTAssertFalse(app.buttons["zoom-in"].exists)
         let previous = app.buttons["previous-bank"]
         let next = app.buttons["next-bank"]
-        for control in [connection, previous, next] { assertTouchSize(control) }
+        let selector = app.buttons["mix-selector"]
+        for control in [connection, selector, previous, next] { assertTouchSize(control) }
+        XCTAssertLessThanOrEqual(connection.frame.maxX, selector.frame.minX)
+        XCTAssertLessThanOrEqual(selector.frame.maxX, previous.frame.minX)
         let mute = app.buttons["mute-2"]
         let fader = app.descendants(matching: .any).matching(identifier: "fader-2").firstMatch
         for control in [snare, fader, mute] { assertTouchSize(control) }
@@ -39,7 +94,7 @@ final class MixerSurfaceTests: XCTestCase {
 
         let pad = app.descendants(matching: .any).matching(identifier: "fine-pad").firstMatch
         if pad.exists {
-            let toolbarBottom = [connection, previous, range, next].map { $0.frame.maxY }.max()!
+            let toolbarBottom = [connection, selector, previous, range, next].map { $0.frame.maxY }.max()!
             let upperSpan = pad.frame.minY - app.frame.minY
             XCTAssertLessThanOrEqual(connection.frame.minY - app.frame.minY, upperSpan * 0.25,
                                      "Keep the toolbar near the top of the tabletop display")

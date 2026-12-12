@@ -43,7 +43,8 @@ final class FaderBankLayoutTests: XCTestCase {
 
     func testTabletopToolbarUsesSafeAreaWhenClearSpanIsUnknownOrTooNarrow() {
         let nearlyFull = CGRect(x: 70, y: 0, width: 599, height: 82)
-        for occlusions: [CGRect] in [[], [nearlyFull]] {
+        let tooTightForBothMenus = CGRect(x: 310, y: 0, width: 359, height: 82)
+        for occlusions: [CGRect] in [[], [nearlyFull], [tooTightForBothMenus]] {
             let layout = TabletopToolbarLayout(width: 669, margin: 12, safeTop: 82,
                                                occlusions: occlusions, accessible: false)
             XCTAssertGreaterThanOrEqual(layout.rowTop, 82)

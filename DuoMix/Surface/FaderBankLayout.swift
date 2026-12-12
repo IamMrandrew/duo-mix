@@ -45,8 +45,8 @@ struct TabletopToolbarLayout {
         if !obstruction.isNull && !accessible {
             let left = obstruction.minX - margin - 4
             let right = width - margin - obstruction.maxX - 4
-            // Room for connection status, bank range and both 46-point paging buttons.
-            if max(left, right) >= 276 {
+            // Keep the connection, mix picker and paging controls together in the clear span.
+            if max(left, right) >= 300 {
                 leadingInset = left >= right ? 0 : max(0, obstruction.maxX + 4 - margin)
                 trailingInset = left >= right ? max(0, width - margin - obstruction.minX + 4) : 0
                 height = max(clearY, rowHeight + 8)

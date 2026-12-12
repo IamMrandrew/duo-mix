@@ -92,6 +92,7 @@ private final class MeterDesk: MixerDriver {
     func start() {}
     func stop() {}
     func setLevel(_ value: Double, channel: Int) {}
+    func setSendLevel(_ value: Double, channel: Int, mix: Int) {}
     func setMute(_ muted: Bool, channel: Int) {}
     func synchronize() {
         onEvent?(.snapshot((1...4).map { MixerChannel(id: $0, name: "Input \($0)", level: 0.35, isMuted: false) }))

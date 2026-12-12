@@ -2,6 +2,7 @@ import SwiftUI
 
 struct PrecisionPad: View {
     let channel: MixerChannel
+    let sendDestination: String?
     let setLevel: (Double) -> Void
 
     @GestureState private var contact: CGPoint?
@@ -14,7 +15,7 @@ struct PrecisionPad: View {
             HStack(spacing: 4) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Fine control").font(.headline)
-                    Text("\(Desk.number(channel.id)) · \(channel.name)")
+                    Text([Desk.number(channel.id), channel.name, sendDestination].compactMap { $0 }.joined(separator: " · "))
                         .font(.subheadline).foregroundStyle(Desk.detail).lineLimit(1)
                 }
                 Spacer(minLength: 0)
@@ -72,7 +73,7 @@ struct PrecisionPad: View {
                 }
             }
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel("Fine fader position for \(channel.name)")
+            .accessibilityLabel(sendDestination.map { "Fine send for \(channel.name) to \($0)" } ?? "Fine fader position for \(channel.name)")
             .accessibilityValue(Desk.position(channel.level))
             .accessibilityAdjustableAction { direction in
                 switch direction {

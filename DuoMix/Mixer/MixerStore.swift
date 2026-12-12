@@ -35,12 +35,25 @@ final class MixerMeters: ObservableObject {
 
 @MainActor
 final class MixerStore: ObservableObject {
-    @Published private(set) var channels: [MixerChannel] = []
+    @Published private var inputs: [MixerChannel] = []
+    @Published private(set) var mixes: [MixerMix] = [.main]
+    @Published private(set) var selectedMix: MixerMix = .main
+    @Published private var mixNames: [Int: String] = [:]
+    @Published private var linkedMixes: [Int: Int] = [:]
     @Published private(set) var selectedID = 1
     @Published private(set) var status = MixerStatus.demo
     @Published var host: String
     @Published var port: String
     let meters = MixerMeters()
+
+    var channels: [MixerChannel] {
+        guard case .aux(let number) = selectedMix else { return inputs }
+        return inputs.map { input in
+            var strip = input
+            strip.level = input.sends[number] ?? 0
+            return strip
+        }
+    }
 
     var meterLevels: [Int: Double] { meters.levels }
     var selected: MixerChannel? { channels.first { $0.id == selectedID } }
@@ -52,7 +65,7 @@ final class MixerStore: ObservableObject {
     }
 
     private enum Parameter: Hashable {
-        case level(Int), mute(Int)
+        case level(MixerMix, Int), mute(Int)
     }
 
     @Published private var pending: [Parameter: Double] = [:]
@@ -77,24 +90,63 @@ final class MixerStore: ObservableObject {
     }
 
     func select(_ id: Int) {
-        if channels.contains(where: { $0.id == id }) { selectedID = id }
+        if inputs.contains(where: { $0.id == id }) { selectedID = id }
+    }
+
+    func mixShortName(_ mix: MixerMix) -> String {
+        guard case .aux(let number) = mix else { return "Main" }
+        if let partner = linkedMixes[number] { return "Mix \(number)/\(partner)" }
+        return "Mix \(number)"
+    }
+
+    func mixName(_ mix: MixerMix) -> String {
+        let label = mixShortName(mix)
+        guard case .aux(let number) = mix,
+              let nickname = mixNames[number]?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !nickname.isEmpty,
+              nickname.caseInsensitiveCompare(label) != .orderedSame,
+              nickname.caseInsensitiveCompare("Mix \(number)") != .orderedSame,
+              nickname.caseInsensitiveCompare("Aux \(number)") != .orderedSame else { return label }
+        return "\(label) · \(nickname)"
+    }
+
+    func selectMix(_ mix: MixerMix) {
+        guard mixes.contains(mix) else { return }
+        selectedMix = mix
+    }
+
+    func canSetLevel(channel: Int) -> Bool {
+        guard canMix, let input = inputs.first(where: { $0.id == channel }) else { return false }
+        if case .aux(let number) = selectedMix { return input.sends[number] != nil }
+        return true
     }
 
     func setLevel(_ value: Double, channel: Int) {
-        guard canMix, value.isFinite, let index = channels.firstIndex(where: { $0.id == channel }) else { return }
+        setLevel(value, channel: channel, mix: selectedMix)
+    }
+
+    func setLevel(_ value: Double, channel: Int, mix: MixerMix) {
+        guard mix == selectedMix, canMix, value.isFinite,
+              let index = inputs.firstIndex(where: { $0.id == channel }) else { return }
+        if case .aux(let number) = mix, inputs[index].sends[number] == nil { return }
         let target = min(1, max(0, value))
-        if status == .live {
-            expectReadback(.level(channel), value: target)
-            channels[index].level = target
+        if status == .live { expectReadback(.level(mix, channel), value: target) }
+        switch mix {
+        case .main:
+            if status == .live { inputs[index].level = target }
+            driver?.setLevel(target, channel: channel)
+        case .aux(let number):
+            if status == .live { inputs[index].sends[number] = target }
+            driver?.setSendLevel(target, channel: channel, mix: number)
         }
-        driver?.setLevel(target, channel: channel)
     }
 
     func setMute(_ muted: Bool, channel: Int) {
-        guard canMix, let index = channels.firstIndex(where: { $0.id == channel }) else { return }
+        guard canMix, selectedMix == .main,
+              let index = inputs.firstIndex(where: { $0.id == channel }) else { return }
         if status == .live {
             expectReadback(.mute(channel), value: muted ? 1 : 0)
-            channels[index].isMuted = muted
+            inputs[index].isMuted = muted
         }
         driver?.setMute(muted, channel: channel)
     }
@@ -143,6 +195,7 @@ final class MixerStore: ObservableObject {
         endpoint = nil
         retriesLeft = 0
         tearDown()
+        selectedMix = .main
         status = .offline("Disconnected.")
     }
 
@@ -197,7 +250,10 @@ final class MixerStore: ObservableObject {
         driver?.onEvent = nil
         driver?.stop()
         driver = nil
-        channels = []
+        inputs = []
+        mixes = [.main]
+        mixNames = [:]
+        linkedMixes = [:]
     }
 
     private func receive(_ event: MixerEvent) {
@@ -205,8 +261,12 @@ final class MixerStore: ObservableObject {
         case .snapshot(let snapshot):
             meters.clear()
             clearReadbacks()
-            channels = snapshot
-            if selected == nil, let first = snapshot.first { selectedID = first.id }
+            inputs = snapshot
+            mixes = [.main] + Set(snapshot.flatMap { $0.sends.keys }).sorted().map(MixerMix.aux)
+            mixNames = [:]
+            linkedMixes = [:]
+            if !mixes.contains(selectedMix) { selectedMix = .main }
+            if !inputs.contains(where: { $0.id == selectedID }), let first = snapshot.first { selectedID = first.id }
             if let endpoint {
                 defaults.set(endpoint.host, forKey: "mixerHost")
                 defaults.set(String(endpoint.port), forKey: "mixerPort")
@@ -214,19 +274,28 @@ final class MixerStore: ObservableObject {
                 retriesLeft = 3
             }
         case let .level(id, value):
-            guard value.isFinite, (0...1).contains(value), accepts(.level(id), value: value) else { return }
-            if let index = channels.firstIndex(where: { $0.id == id }), channels[index].level != value {
-                channels[index].level = value
+            guard value.isFinite, (0...1).contains(value), accepts(.level(.main, id), value: value) else { return }
+            if let index = inputs.firstIndex(where: { $0.id == id }), inputs[index].level != value {
+                inputs[index].level = value
             }
+        case let .sendLevel(number, id, value):
+            guard (0...1).contains(value), let index = inputs.firstIndex(where: { $0.id == id }),
+                  let current = inputs[index].sends[number],
+                  accepts(.level(.aux(number), id), value: value) else { return }
+            if current != value { inputs[index].sends[number] = value }
+        case let .mixNames(names):
+            mixNames = names
+        case let .linkedMixes(pairs):
+            linkedMixes = pairs
         case let .mute(id, muted):
             guard accepts(.mute(id), value: muted ? 1 : 0) else { return }
-            if let index = channels.firstIndex(where: { $0.id == id }) { channels[index].isMuted = muted }
+            if let index = inputs.firstIndex(where: { $0.id == id }) { inputs[index].isMuted = muted }
         case let .name(id, name):
-            if let index = channels.firstIndex(where: { $0.id == id }) { channels[index].name = name }
+            if let index = inputs.firstIndex(where: { $0.id == id }) { inputs[index].name = name }
         case let .meters(frame):
             guard canMix else { return }
-            var readings = [Int: Double](minimumCapacity: channels.count)
-            for channel in channels {
+            var readings = [Int: Double](minimumCapacity: inputs.count)
+            for channel in inputs {
                 if let db = frame[channel.id], db.isFinite || db == -.infinity {
                     readings[channel.id] = db
                 }

@@ -5,6 +5,8 @@ struct ChannelStrip: View {
     let selected: Bool
     let compact: Bool
     let meters: MixerMeters
+    let sendDestination: String?
+    let canSetLevel: Bool
     let select: () -> Void
     let setLevel: (Double) -> Void
     let toggleMute: () -> Void
@@ -39,7 +41,13 @@ struct ChannelStrip: View {
                     let available = max(0, geometry.size.height - ChannelSignalMeter.readingHeight)
                     let inset = FaderChisel.travelInset(forHeight: available)
                     let travel = max(1, available - 2 * inset)
-                    FaderChisel(level: channel.level, selected: selected, isDragging: isDragging, inset: inset)
+                    Group {
+                        if canSetLevel {
+                            FaderChisel(level: channel.level, selected: selected, isDragging: isDragging, inset: inset)
+                        } else {
+                            Text("—").foregroundStyle(Desk.detail)
+                        }
+                    }
                         .padding(.top, ChannelSignalMeter.readingHeight)
                         .padding(.trailing, 7)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -64,10 +72,12 @@ struct ChannelStrip: View {
                         }
                         .onTapGesture(perform: select)
                 }
+                .disabled(!canSetLevel)
                 .accessibilityElement(children: .ignore)
-                .accessibilityLabel("\(channel.name) fader position")
-                .accessibilityValue(Desk.position(channel.level))
+                .accessibilityLabel(sendDestination.map { "\(channel.name) send to \($0)" } ?? "\(channel.name) fader position")
+                .accessibilityValue(canSetLevel ? Desk.position(channel.level) : "Unavailable")
                 .accessibilityAdjustableAction { direction in
+                    guard canSetLevel else { return }
                     select()
                     switch direction {
                     case .increment: setLevel(min(1, channel.level + 0.01))
@@ -81,26 +91,7 @@ struct ChannelStrip: View {
                     .allowsHitTesting(false)
             }
             .padding(.vertical, compact ? 1 : 4)
-            Button {
-                select()
-                toggleMute()
-            } label: {
-                Text(channel.isMuted ? "Muted" : "Mute")
-                    .font(.footnote.weight(.semibold))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.85)
-                    .foregroundStyle(channel.isMuted ? Desk.background : Desk.ink)
-                    .frame(maxWidth: .infinity).frame(minHeight: compact ? 40 : 44)
-                    .background(RoundedRectangle(cornerRadius: 6).fill(channel.isMuted ? Desk.muted : Desk.raised))
-                    .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Desk.line))
-                    .padding(.horizontal, 3)
-                    .padding(.vertical, compact ? 3 : 4)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Mute \(channel.name)")
-            .accessibilityValue(channel.isMuted ? "On" : "Off")
-            .accessibilityIdentifier("mute-\(channel.id)")
+            if sendDestination == nil { muteButton }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(selected ? Desk.raised : Desk.panel)
@@ -108,5 +99,28 @@ struct ChannelStrip: View {
             Rectangle().fill(selected ? Desk.accent : Desk.line).frame(height: selected ? 2 : 1)
         }
         .sensoryFeedback(trigger: haptics.pulse) { _, pulse in pulse.kind.feedback }
+    }
+
+    private var muteButton: some View {
+        Button {
+            select()
+            toggleMute()
+        } label: {
+            Text(channel.isMuted ? "Muted" : "Mute")
+                .font(.footnote.weight(.semibold))
+                .lineLimit(1)
+                .minimumScaleFactor(0.85)
+                .foregroundStyle(channel.isMuted ? Desk.background : Desk.ink)
+                .frame(maxWidth: .infinity).frame(minHeight: compact ? 40 : 44)
+                .background(RoundedRectangle(cornerRadius: 6).fill(channel.isMuted ? Desk.muted : Desk.raised))
+                .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Desk.line))
+                .padding(.horizontal, 3)
+                .padding(.vertical, compact ? 3 : 4)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Mute \(channel.name)")
+        .accessibilityValue(channel.isMuted ? "On" : "Off")
+        .accessibilityIdentifier("mute-\(channel.id)")
     }
 }

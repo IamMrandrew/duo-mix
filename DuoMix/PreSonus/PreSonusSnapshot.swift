@@ -2,15 +2,24 @@ import Foundation
 import zlib
 
 enum PreSonusError: LocalizedError {
-    case format, snapshot, unsupported
+    case format, snapshot, unsupported, mixConfigurationChanged
 
     var errorDescription: String? {
         switch self {
         case .format: return "The console sent an unreadable UCNET message."
         case .snapshot: return "The console sent an incomplete channel state. Check its firmware and reconnect."
         case .unsupported: return "The console uses an unsupported state format."
+        case .mixConfigurationChanged: return "The console changed its mix setup."
         }
     }
+}
+
+struct PreSonusMixBus {
+    let mode: Double?
+    let link: Double?
+    let linkMaster: Double?
+    var name: String?
+    var username: String?
 }
 
 /// The console sends a zlib stream containing a UBJSON parameter tree.
@@ -18,6 +27,8 @@ struct PreSonusSnapshot {
     static let maximumSize = 8 * 1024 * 1024
     let channels: [MixerChannel]
     let mixerName: String?
+    let buses: [Int: PreSonusMixBus]
+    let linkedMixes: [Int: Int]
 
     static func decode(_ compressed: [UInt8]) throws -> [MixerChannel] {
         try read(compressed).channels
@@ -40,7 +51,32 @@ struct PreSonusSnapshot {
                 }
                 let global = tree["children"]?["global"]?["values"]
                 let name = displayName(global?["mixer_name"]?.string) ?? displayName(global?["devicename"]?.string)
-                return Self(channels: try channels(in: inputs), mixerName: name)
+                let outputs = tree["children"]?["aux"]?["children"]?.object ?? [:]
+                var buses = [Int: PreSonusMixBus]()
+                for mix in 1...16 {
+                    guard let values = outputs["ch\(mix)"]?["values"] else { continue }
+                    buses[mix] = PreSonusMixBus(mode: values["busmode"]?.number, link: values["link"]?.number,
+                                               linkMaster: values["linkmaster"]?.number,
+                                               name: displayName(values["name"]?.string),
+                                               username: displayName(values["username"]?.string))
+                }
+                // Even a six-mix desk advertises aux1…aux32 on its inputs.
+                // A linked pair stores its send levels on the master only.
+                var auxes = [Int]()
+                var linked = [Int: Int]()
+                for (mix, bus) in buses where bus.mode == 0 {
+                    let partner = mix.isMultiple(of: 2) ? mix - 1 : mix + 1
+                    let peer = buses[partner]
+                    if bus.link == 0, peer == nil || peer?.link == 0 {
+                        auxes.append(mix)
+                    } else if partner == mix + 1, bus.link == 1, bus.linkMaster == 1,
+                              peer?.mode == 0, peer?.link == 1, peer?.linkMaster == 0 {
+                        auxes.append(mix)
+                        linked[mix] = partner
+                    }
+                }
+                return Self(channels: try channels(in: inputs, auxes: auxes), mixerName: name,
+                            buses: buses, linkedMixes: linked)
             }
             guard status == Z_BUF_ERROR else { throw PreSonusError.snapshot }
             capacity *= 2
@@ -48,14 +84,14 @@ struct PreSonusSnapshot {
         throw PreSonusError.snapshot
     }
 
-    private static func displayName(_ raw: String?) -> String? {
+    static func displayName(_ raw: String?) -> String? {
         guard let name = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
               !name.isEmpty, name.utf8.count <= 256,
               name.rangeOfCharacter(from: .controlCharacters) == nil else { return nil }
         return name
     }
 
-    private static func channels(in inputs: [String: UBValue]) throws -> [MixerChannel] {
+    private static func channels(in inputs: [String: UBValue], auxes: [Int]) throws -> [MixerChannel] {
         var result = [MixerChannel]()
         for id in 1...32 {
             guard let input = inputs["ch\(id)"] else { continue }
@@ -66,7 +102,13 @@ struct PreSonusSnapshot {
             }
             let label = [fields["username"]?.string, fields["name"]?.string]
                 .compactMap { $0 }.first { !$0.isEmpty } ?? "Ch. \(id)"
-            result.append(MixerChannel(id: id, name: label, level: level, isMuted: mute == 1))
+            var channel = MixerChannel(id: id, name: label, level: level, isMuted: mute == 1)
+            for mix in auxes {
+                if let send = fields["aux\(mix)"]?.number, (0...1).contains(send) {
+                    channel.sends[mix] = send
+                }
+            }
+            result.append(channel)
         }
         guard !result.isEmpty else { throw PreSonusError.snapshot }
         return result

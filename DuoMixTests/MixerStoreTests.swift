@@ -3,6 +3,104 @@ import XCTest
 
 @MainActor
 final class MixerStoreTests: XCTestCase {
+    func testDemoMixesKeepIndependentLevelsAcrossSwitchingAndResume() throws {
+        let store = makeStore { _, _ in SpyDesk() }
+        XCTAssertEqual(store.mixes, [.main] + (1...16).map(MixerMix.aux))
+        let main = try XCTUnwrap(store.selected?.level)
+        store.selectMix(.aux(1))
+        store.setLevel(0.81, channel: 1, mix: .aux(1))
+        store.selectMix(.aux(16))
+        store.setLevel(0.24, channel: 1, mix: .aux(16))
+        store.suspend()
+        store.resume()
+        XCTAssertEqual(store.selectedMix, .aux(16))
+        XCTAssertEqual(store.selected?.level, 0.24)
+        store.selectMix(.aux(1))
+        XCTAssertEqual(store.selected?.level, 0.81)
+        store.selectMix(.main)
+        XCTAssertEqual(store.selected?.level, main)
+    }
+
+    func testLiveMixSwitchDoesNotWriteAndReadbackOnlyAcknowledgesItsOwnMix() {
+        let spy = SpyDesk()
+        let store = makeStore { _, _ in spy }
+        store.host = "desk.local"
+        store.connect()
+        spy.emitSnapshot(sends: [1: 0.7, 3: 0.25])
+        spy.onEvent?(.mixNames([1: "Choir"]))
+        XCTAssertEqual(store.mixes, [.main, .aux(1), .aux(3)])
+        XCTAssertEqual(store.mixName(.aux(1)), "Mix 1 · Choir")
+        spy.onEvent?(.linkedMixes([1: 2]))
+        XCTAssertEqual(store.mixShortName(.aux(1)), "Mix 1/2")
+        XCTAssertEqual(store.mixName(.aux(1)), "Mix 1/2 · Choir")
+        store.selectMix(.aux(1))
+        store.selectMix(.aux(2))
+        XCTAssertEqual(store.selectedMix, .aux(1))
+        XCTAssertEqual(store.selected?.level, 0.7)
+        store.setMute(true, channel: 2)
+        XCTAssertTrue(spy.commands.isEmpty)
+        store.setLevel(0.5, channel: 2, mix: .aux(1))
+        store.selectMix(.aux(3))
+        store.setLevel(0.9, channel: 2, mix: .aux(1)) // An old drag ended on Mix 1.
+        store.setLevel(0.6, channel: 2, mix: .aux(3))
+        XCTAssertEqual(spy.commands, ["send 1 2 0.5", "send 3 2 0.6"])
+        spy.onEvent?(.level(channel: 2, value: 0.5))
+        spy.onEvent?(.sendLevel(mix: 1, channel: 2, value: 0.5))
+        XCTAssertEqual(store.selected?.level, 0.6)
+        XCTAssertTrue(store.hasPendingWrites)
+        spy.onEvent?(.sendLevel(mix: 3, channel: 2, value: 0.35))
+        XCTAssertTrue(store.hasPendingWrites)
+        XCTAssertEqual(store.selected?.level, 0.6)
+        spy.onEvent?(.sendLevel(mix: 3, channel: 2, value: 0.6))
+        XCTAssertFalse(store.hasPendingWrites)
+        store.selectMix(.main)
+        XCTAssertEqual(store.selected?.level, 0.5)
+    }
+
+    func testMissingSendOnAnIndividualChannelCannotBeWritten() {
+        let spy = SpyDesk()
+        let store = makeStore { _, _ in spy }
+        store.host = "desk.local"
+        store.connect()
+        spy.onEvent?(.snapshot([
+            MixerChannel(id: 1, name: "One", level: 0.8, isMuted: false, sends: [1: 0]),
+            MixerChannel(id: 2, name: "Two", level: 0.7, isMuted: false)
+        ]))
+        store.selectMix(.aux(1))
+        XCTAssertTrue(store.canSetLevel(channel: 1))
+        XCTAssertFalse(store.canSetLevel(channel: 2))
+        spy.onEvent?(.sendLevel(mix: 1, channel: 2, value: 0.5))
+        store.setLevel(0.9, channel: 2, mix: .aux(1))
+        XCTAssertFalse(store.canSetLevel(channel: 2))
+        XCTAssertTrue(spy.commands.isEmpty)
+    }
+
+    func testSilentMixSendReadsFreshSnapshotAndDiscardedMixCannotWriteToMain() async {
+        let first = SpyDesk(), second = SpyDesk(), third = SpyDesk()
+        let refresh = expectation(description: "Missing send readback triggers a fresh subscription")
+        second.onStart = { refresh.fulfill() }
+        var drivers = [first, second, third]
+        let store = makeStore { _, _ in drivers.removeFirst() }
+        store.host = "desk.local"
+        store.connect()
+        first.emitSnapshot(sends: [1: 0.25])
+        store.selectMix(.aux(1))
+        store.setLevel(0.8, channel: 2, mix: .aux(1))
+        await fulfillment(of: [refresh], timeout: 5)
+        second.emitSnapshot(sends: [1: 0.45])
+        XCTAssertEqual(store.selectedMix, .aux(1))
+        XCTAssertEqual(store.selected?.level, 0.45)
+        XCTAssertFalse(store.hasPendingWrites)
+        XCTAssertTrue(second.commands.isEmpty)
+        store.suspend()
+        store.resume()
+        third.emitSnapshot(sends: [3: 0.5])
+        XCTAssertEqual(store.selectedMix, .main)
+        store.setLevel(0.8, channel: 2, mix: .aux(1))
+        XCTAssertTrue(third.commands.isEmpty)
+        XCTAssertEqual(store.selected?.level, 0.4)
+    }
+
     func testDemoAndLiveCommandsStayInTheirSession() throws {
         let spy = SpyDesk()
         let store = makeStore { _, _ in spy }
@@ -129,9 +227,10 @@ private final class SpyDesk: MixerDriver {
     var commands: [String] = []
     func start() { started = true; onStart?() }
     func stop() { stopped = true }
-    func emitSnapshot() {
-        onEvent?(.snapshot([MixerChannel(id: 2, name: "Desk input", level: 0.4, isMuted: false)]))
+    func emitSnapshot(sends: [Int: Double] = [:]) {
+        onEvent?(.snapshot([MixerChannel(id: 2, name: "Desk input", level: 0.4, isMuted: false, sends: sends)]))
     }
     func setLevel(_ value: Double, channel: Int) { commands.append("level \(channel) \(value)") }
+    func setSendLevel(_ value: Double, channel: Int, mix: Int) { commands.append("send \(mix) \(channel) \(value)") }
     func setMute(_ muted: Bool, channel: Int) { commands.append("mute \(channel) \(muted)") }
 }

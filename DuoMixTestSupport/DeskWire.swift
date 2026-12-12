@@ -48,11 +48,15 @@ enum DeskWire {
         return feed
     }
 
-    static func sendInitialState(to peer: NWConnection) {
+    static func sendInitialState(to peer: NWConnection, withMixes: Bool = false) {
         let reply = Data(#"{"id":"SubscriptionReply"}"#.utf8)
         // Python zlib.compress of UBJSON Synchronize, children.line.children.ch1.values
         // containing name/username "Kick", Float32 volume 0.5 and Float32 mute 0.
-        let state = Data(base64Encoded: "eJxNikEKgCAUBaVEgk7TCTpAS08Q+sFH+gVNoaS7F62c1TBMwwCrMeuLjUuRcRMm4+BtIm6QHkytL6NxS4Oquy+Uv4H3QBpygzkwlUypD6pGXwLZVQgBGcpJ9jPx/LzD7Cr1")!
+        let main = "eJxNikEKgCAUBaVEgk7TCTpAS08Q+sFH+gVNoaS7F62c1TBMwwCrMeuLjUuRcRMm4+BtIm6QHkytL6NxS4Oquy+Uv4H3QBpygzkwlUypD6pGXwLZVQgBGcpJ9jPx/LzD7Cr1"
+        // Same input with aux1 at 0.625 and aux2 at 0.125. Both aux masters report
+        // busmode 0 and link 0. Each input send is a sibling of its Main volume.
+        let sends = "eJyVjl0KwjAQhIuNP+gleoXmAHoA8ansAWKykNAkhaSRavDuJqYPBVFwn2Zn4JuJsFKig0N3t1y6waoHwo5LpYVDG4FoZTEunZrLNsLmxnRAn5Lg0VlmsANyVrxPyaCDQXGqqgqICSOK6i1ZmFpxamZJxTG5z3RQp/dXBSn49UVNTbssnJ28sS8l+ywN8yO6YmyvwZtBlA25i0v6BU0/0PQfdL4XVUtoyA=="
+        let state = Data(base64Encoded: withMixes ? sends : main)!
         func withLength(_ content: Data) -> Data {
             precondition(content.count < 256)
             return Data([UInt8(content.count), 0, 0, 0]) + content

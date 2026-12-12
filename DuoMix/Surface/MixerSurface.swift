@@ -116,10 +116,13 @@ struct MixerSurface: View {
         let selectedIndex = store.channels.firstIndex { $0.id == store.selectedID } ?? 0
         let start = (selectedIndex / count) * count
         let bank = Array(store.channels.dropFirst(start).prefix(count))
+        let clearWidth = width - 2 * margin - (tabletopHeader?.leadingInset ?? 0) - (tabletopHeader?.trailingInset ?? 0)
+        let menuWidth = layout.firstWidth ?? clearWidth - 140
         VStack(alignment: .leading, spacing: tabletopHeader != nil || compact ? 4 : 8) {
             HStack(spacing: 0) {
-                HStack(spacing: 0) {
-                    connectionButton
+                HStack(spacing: 4) {
+                    connectionButton(compact: menuWidth < 190 || typeSize.isAccessibilitySize)
+                    if store.canMix { mixSelector }
                     Spacer(minLength: 0)
                 }
                 .frame(width: layout.firstWidth)
@@ -154,6 +157,7 @@ struct MixerSurface: View {
                         strips(bank.dropFirst(layout.firstCount), slots: layout.secondCount, compact: compact)
                     }
                 }
+                .id(store.selectedMix)
                 .id(store.status.displayName)
             }
         }
@@ -163,18 +167,22 @@ struct MixerSurface: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
     }
 
-    private var connectionButton: some View {
+    private func connectionButton(compact: Bool) -> some View {
         Button { showConnection = true } label: {
             HStack(spacing: 5) {
                 Circle().fill(awaitingDesk ? Desk.accent : store.status.indicator).frame(width: 7, height: 7)
-                ViewThatFits(in: .horizontal) {
-                    Text(connectionName).fixedSize()
-                    Text(store.status.displayName).lineLimit(1)
+                if compact {
+                    Image(systemName: "network").font(.system(size: 16, weight: .medium))
+                } else {
+                    ViewThatFits(in: .horizontal) {
+                        Text(connectionName).fixedSize()
+                        Text(store.status.displayName).lineLimit(1)
+                    }
+                    .font(.subheadline.weight(.semibold))
+                    Image(systemName: "chevron.down").font(.system(size: 11, weight: .semibold))
                 }
-                .font(.subheadline.weight(.semibold))
-                Image(systemName: "chevron.down").font(.system(size: 11, weight: .semibold))
             }
-            .padding(.horizontal, 10).frame(minHeight: 40)
+            .padding(.horizontal, compact ? 6 : 10).frame(minWidth: 44, minHeight: 40)
             .background(RoundedRectangle(cornerRadius: 7).fill(Desk.raised))
             .frame(minHeight: 48)
             .contentShape(Rectangle())
@@ -184,13 +192,60 @@ struct MixerSurface: View {
         .accessibilityIdentifier("connections")
     }
 
+    private var mixSelector: some View {
+        Menu {
+            ForEach(store.mixes) { mix in
+                Button {
+                    store.selectMix(mix)
+                } label: {
+                    if mix == store.selectedMix {
+                        Label(store.mixName(mix), systemImage: "checkmark")
+                    } else {
+                        Text(store.mixName(mix))
+                    }
+                }
+                .accessibilityAddTraits(mix == store.selectedMix ? .isSelected : [])
+                .accessibilityIdentifier(mix.menuIdentifier)
+            }
+            if store.mixes.count == 1 {
+                Text("No Aux mixes available")
+            }
+        } label: {
+            HStack(spacing: 5) {
+                ViewThatFits(in: .horizontal) {
+                    Text(store.mixName(store.selectedMix)).fixedSize()
+                    Text(store.mixShortName(store.selectedMix)).lineLimit(1).minimumScaleFactor(0.8)
+                }
+                .font(.subheadline.weight(.semibold))
+                Image(systemName: "chevron.down").font(.system(size: 11, weight: .semibold))
+            }
+            .foregroundStyle(Desk.accent)
+            .padding(.horizontal, 9).frame(minWidth: 44, minHeight: 40)
+            .background(RoundedRectangle(cornerRadius: 7).fill(Desk.raised))
+            .frame(minHeight: 48).contentShape(Rectangle())
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuOrder(.fixed)
+        .accessibilityLabel("Mix destination")
+        .accessibilityValue(store.mixName(store.selectedMix))
+        .accessibilityIdentifier("mix-selector")
+    }
+
     private func strips(_ bank: ArraySlice<MixerChannel>, slots: Int, compact: Bool) -> some View {
-        HStack(spacing: 1) {
+        let mix = store.selectedMix
+        return HStack(spacing: 1) {
             ForEach(bank) { channel in
                 ChannelStrip(channel: channel, selected: channel.id == store.selectedID,
-                             compact: compact, meters: store.meters, select: { store.select(channel.id) },
-                             setLevel: { store.setLevel($0, channel: channel.id) },
-                             toggleMute: { store.setMute(!channel.isMuted, channel: channel.id) })
+                             compact: compact, meters: store.meters,
+                             sendDestination: mix == .main ? nil : store.mixName(mix),
+                             canSetLevel: store.canSetLevel(channel: channel.id),
+                             select: { store.select(channel.id) },
+                             setLevel: { store.setLevel($0, channel: channel.id, mix: mix) },
+                             toggleMute: {
+                                 guard mix == .main, store.selectedMix == .main else { return }
+                                 store.setMute(!channel.isMuted, channel: channel.id)
+                             })
                     .frame(maxWidth: .infinity)
             }
             ForEach(bank.count..<slots, id: \.self) { _ in Color.clear.frame(maxWidth: .infinity) }
@@ -239,17 +294,30 @@ struct MixerSurface: View {
     }
 
     @ViewBuilder private var precisionDeck: some View {
-        if let channel = store.selected, store.canMix {
-            PrecisionPad(channel: channel, setLevel: { store.setLevel($0, channel: channel.id) })
-                .id("\(store.status.displayName)-\(channel.id)")
+        let mix = store.selectedMix
+        if let channel = store.selected, store.canMix, store.canSetLevel(channel: channel.id) {
+            PrecisionPad(channel: channel, sendDestination: mix == .main ? nil : store.mixName(mix),
+                         setLevel: { store.setLevel($0, channel: channel.id, mix: mix) })
+                .id(channel.id)
+                .id(mix)
+                .id(store.status.displayName)
         } else {
             VStack(spacing: 8) {
                 Image(systemName: "hand.draw")
-                Text("Fine control").font(.subheadline)
+                Text(store.canMix ? "Fader unavailable" : "Fine control").font(.subheadline)
             }
             .foregroundStyle(Desk.detail)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(Desk.panel)
+        }
+    }
+}
+
+private extension MixerMix {
+    var menuIdentifier: String {
+        switch self {
+        case .main: "mix-main"
+        case .aux(let number): "mix-\(number)"
         }
     }
 }

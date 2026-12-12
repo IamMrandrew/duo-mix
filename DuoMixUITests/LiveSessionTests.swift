@@ -89,6 +89,96 @@ final class LiveSessionTests: XCTestCase {
         wait(for: [XCTNSPredicateExpectation(predicate: demo, object: connections)], timeout: 5)
     }
 
+    func testMixFaderWritesOnlyToSelectedSend() throws {
+        continueAfterFailure = false
+        let ready = expectation(description: "Loopback desk is listening")
+        let changed = expectation(description: "Desk received a Mix 1 send change")
+        let queue = DispatchQueue(label: "DuoMixUITests.mixRouting")
+        let listener = try DeskWire.listener()
+        defer { listener.cancel() }
+        var connection: NWConnection?
+        var allowFaderWrite = false
+        listener.stateUpdateHandler = { state in
+            if case .ready = state { ready.fulfill() }
+            if case let .failed(error) = state { XCTFail("Desk listener failed: \(error)") }
+        }
+        listener.newConnectionHandler = { peer in
+            connection = peer
+            peer.start(queue: queue)
+            var receivedChange = false
+            DeskWire.receive(from: peer, onClose: {}) { type, body in
+                if type == "JM" {
+                    let message = try XCTUnwrap(JSONSerialization.jsonObject(with: body.dropFirst(4)) as? [String: Any])
+                    if message["id"] as? String == "Subscribe" {
+                        DeskWire.sendInitialState(to: peer, withMixes: true)
+                    }
+                } else if type == "PV" {
+                    XCTAssertTrue(allowFaderWrite, "Opening the mixer and choosing a mix must only read the desk")
+                    let end = try XCTUnwrap(body.firstIndex(of: 0))
+                    let path = String(decoding: body[..<end], as: UTF8.self)
+                    XCTAssertEqual(path, "line/ch1/aux1", "Only a send on Mix 1 should change")
+                    peer.send(content: DeskWire.frame("PV", body), completion: .contentProcessed { error in
+                        XCTAssertNil(error)
+                    })
+                    if !receivedChange {
+                        receivedChange = true
+                        changed.fulfill()
+                    }
+                }
+                return true
+            }
+        }
+        listener.start(queue: queue)
+        wait(for: [ready], timeout: 5)
+        let app = XCUIApplication()
+        app.launchEnvironment["DUOMIX_TEST_SCAN_PORT"] = String(try XCTUnwrap(listener.port).rawValue)
+        app.launch()
+        let connections = app.buttons["connections"]
+        connections.tap()
+        app.buttons["scan-mixers"].tap()
+        let result = app.buttons["discovered-127.0.0.1"]
+        XCTAssertTrue(result.waitForExistence(timeout: 10))
+        result.tap()
+        let live = NSPredicate(format: "label == %@", "Mixer connection, Live")
+        wait(for: [XCTNSPredicateExpectation(predicate: live, object: connections)], timeout: 10)
+        let menu = app.buttons["mix-selector"]
+        let fader = app.descendants(matching: .any).matching(identifier: "fader-1").firstMatch
+        func select(_ option: String) {
+            menu.tap()
+            app.buttons[option].tap()
+        }
+        func expectPosition(_ percentage: String) {
+            let match = NSPredicate(format: "value == %@", percentage)
+            wait(for: [XCTNSPredicateExpectation(predicate: match, object: fader)], timeout: 5)
+        }
+        expectPosition("25%")
+        select("mix-1")
+        expectPosition("63%")
+        XCTAssertFalse(app.buttons["mute-1"].exists)
+        let start = fader.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        let end = fader.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.7))
+        queue.sync { allowFaderWrite = true }
+        start.press(forDuration: 0.1, thenDragTo: end)
+        wait(for: [changed], timeout: 5)
+        let afterDrag = try XCTUnwrap(fader.value as? String)
+        XCTAssertNotEqual(afterDrag, "63%")
+
+        select("mix-2")
+        expectPosition("13%")
+        let peer = try XCTUnwrap(queue.sync { connection })
+        // A remote change to Mix 1 arrives while the phone is showing Mix 2.
+        let half = Data("line/ch1/aux1".utf8) + [0, 0, 0, 0, 0, 0, 0x3f]
+        peer.send(content: DeskWire.frame("PV", half), completion: .contentProcessed { error in
+            XCTAssertNil(error)
+        })
+        select("mix-1")
+        expectPosition("50%")
+        select("mix-main")
+        expectPosition("25%")
+        XCTAssertEqual(app.buttons["mute-1"].value as? String, "On")
+        app.terminate()
+    }
+
     private func replace(_ field: XCUIElement, with value: String) {
         let current = field.value as? String ?? ""
         guard current != value else { return }

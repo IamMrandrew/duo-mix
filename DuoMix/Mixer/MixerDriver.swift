@@ -1,16 +1,27 @@
 import Foundation
 
+enum MixerMix: Hashable, Identifiable {
+    case main, aux(Int)
+
+    var id: Self { self }
+}
+
 struct MixerChannel: Identifiable, Equatable {
     let id: Int
     var name: String
     /// Normalized fader travel. Each driver handles its own console's wire units.
     var level: Double
     var isMuted: Bool
+    /// Known per-mix sends in normalized fader units, keyed by the desk's one-based mix number.
+    var sends: [Int: Double] = [:]
 }
 
 enum MixerEvent {
     case snapshot([MixerChannel])
     case level(channel: Int, value: Double)
+    case sendLevel(mix: Int, channel: Int, value: Double)
+    case mixNames([Int: String])
+    case linkedMixes([Int: Int])
     case mute(channel: Int, muted: Bool)
     case name(channel: Int, name: String)
     /// One input-meter frame in dB. A silent input reads -infinity.
@@ -25,6 +36,7 @@ protocol MixerDriver: AnyObject {
     func start()
     func stop()
     func setLevel(_ value: Double, channel: Int)
+    func setSendLevel(_ value: Double, channel: Int, mix: Int)
     func setMute(_ muted: Bool, channel: Int)
 }
 
@@ -45,8 +57,12 @@ final class DemoDriver: MixerDriver {
         let levels = [0.72, 0.63, 0.46, 0.54, 0.48, 0.61, 0.69, 0.58, 0.62, 0.62, 0.76, 0.59]
         channels = (1...32).map { id in
             let named = id <= names.count
+            var sends = [Int: Double]()
+            for mix in 1...16 {
+                sends[mix] = named ? Double((id * 13 + mix * 7) % 65) / 100 : 0
+            }
             return MixerChannel(id: id, name: named ? names[id - 1] : "Input \(id)",
-                                level: named ? levels[id - 1] : 0, isMuted: !named)
+                                level: named ? levels[id - 1] : 0, isMuted: !named, sends: sends)
         }
     }
 
@@ -82,6 +98,13 @@ final class DemoDriver: MixerDriver {
         guard let index = channels.firstIndex(where: { $0.id == channel }) else { return }
         channels[index].level = value
         onEvent?(.level(channel: channel, value: value))
+    }
+
+    func setSendLevel(_ value: Double, channel: Int, mix: Int) {
+        guard let index = channels.firstIndex(where: { $0.id == channel }),
+              channels[index].sends[mix] != nil else { return }
+        channels[index].sends[mix] = value
+        onEvent?(.sendLevel(mix: mix, channel: channel, value: value))
     }
 
     func setMute(_ muted: Bool, channel: Int) {

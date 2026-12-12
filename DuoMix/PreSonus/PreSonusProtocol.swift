@@ -61,8 +61,17 @@ final class PreSonusStream: @unchecked Sendable {
     private var acknowledged = false
     private var snapshot: PreSonusSnapshot?
     private var confirmedName: String?
-    private var pending = [MixerEvent]()
+    private enum Update {
+        case channel(MixerEvent)
+        case mixNumber(mix: Int, field: String, value: Double)
+        case mixLabel(mix: Int, field: String, value: String)
+    }
+
+    private var pending = [Update]()
     private var inputs = Set<Int>()
+    private var buses = [Int: PreSonusMixBus]()
+    private var sends = [Int: Set<Int>]()
+    private var activeMixes = Set<Int>()
 
     var mixerName: String? { lock.withLock { confirmedName } }
 
@@ -107,20 +116,32 @@ final class PreSonusStream: @unchecked Sendable {
             guard let update = try parameter(kind, body) else { return }
             try record([update], into: &events)
         case "MS":
-            try record(faderPositions(body), into: &events)
+            try record(faderPositions(body).map(Update.channel), into: &events)
         default: return
         }
         if acknowledged, let state = snapshot {
             inputs = Set(state.channels.map(\.id))
+            buses = state.buses
+            sends = Dictionary(uniqueKeysWithValues: state.channels.map { ($0.id, Set($0.sends.keys)) })
+            activeMixes = Set(sends.values.joined())
             confirmedName = state.mixerName
             events.append(.snapshot(state.channels))
+            if !activeMixes.isEmpty { events.append(.mixNames(mixNames)) }
+            let linked = state.linkedMixes.filter { activeMixes.contains($0.key) }
+            if !linked.isEmpty { events.append(.linkedMixes(linked)) }
             snapshot = nil
             try record(pending, into: &events)
             pending.removeAll()
         }
     }
 
-    private func record(_ updates: [MixerEvent], into events: inout [MixerEvent]) throws {
+    private var mixNames: [Int: String] {
+        var names = [Int: String]()
+        for mix in activeMixes { names[mix] = buses[mix]?.username ?? buses[mix]?.name }
+        return names
+    }
+
+    private func record(_ updates: [Update], into events: inout [MixerEvent]) throws {
         if snapshot != nil || chunkTotal != 0 {
             guard pending.count + updates.count <= 4096 else { throw PreSonusError.snapshot }
             pending += updates
@@ -128,11 +149,34 @@ final class PreSonusStream: @unchecked Sendable {
         }
         for update in updates {
             switch update {
-            case let .level(id, _), let .mute(id, _), let .name(id, _):
-                guard inputs.contains(id) else { continue }
-            default: continue
+            case .channel(let event):
+                switch event {
+                case let .level(id, _), let .mute(id, _), let .name(id, _):
+                    guard inputs.contains(id) else { continue }
+                case let .sendLevel(mix, id, _):
+                    guard sends[id]?.contains(mix) == true else { continue }
+                default: continue
+                }
+                events.append(event)
+            case let .mixNumber(mix, field, value):
+                guard let bus = buses[mix] else { continue }
+                let previous: Double?
+                switch field {
+                case "busmode": previous = bus.mode
+                case "linkmaster": previous = bus.linkMaster
+                default: previous = bus.link
+                }
+                // The desk can reset sends or change their meaning when its mode
+                // or link changes. Re-subscribe before accepting another write.
+                if value != previous { throw PreSonusError.mixConfigurationChanged }
+            case let .mixLabel(mix, field, value):
+                guard activeMixes.contains(mix), var bus = buses[mix] else { continue }
+                let previous = bus.username ?? bus.name
+                let label = PreSonusSnapshot.displayName(value)
+                if field == "username" { bus.username = label } else { bus.name = label }
+                buses[mix] = bus
+                if previous != (bus.username ?? bus.name) { events.append(.mixNames(mixNames)) }
             }
-            events.append(update)
         }
     }
 
@@ -142,6 +186,9 @@ final class PreSonusStream: @unchecked Sendable {
         guard body.starts(with: "fdrs".utf8) else { return [] }
         guard body.count >= 9 else { throw PreSonusError.format }
         func uint16(at index: Int) -> Int { Int(body[index]) | Int(body[index + 1]) << 8 }
+        // Only this header is verified in the Main-fader recording. A batch
+        // without a known mix address cannot confirm an individual aux send.
+        guard uint16(at: 4) == 0 else { return [] }
         let slots = uint16(at: 6)
         let groupsAt = 8 + slots * 2
         guard groupsAt < body.count else { throw PreSonusError.format }
@@ -180,24 +227,45 @@ final class PreSonusStream: @unchecked Sendable {
         }
     }
 
-    private func parameter(_ kind: String, _ body: [UInt8]) throws -> MixerEvent? {
+    private func parameter(_ kind: String, _ body: [UInt8]) throws -> Update? {
         guard let end = body.firstIndex(of: 0) else { throw PreSonusError.format }
         let path = String(decoding: body[..<end], as: UTF8.self).split(separator: "/")
-        guard path.count == 3, path[0] == "line", path[1].hasPrefix("ch"),
-              let id = Int(path[1].dropFirst(2)), (1...32).contains(id) else { return nil }
+        guard path.count == 3, path[1].hasPrefix("ch"),
+              let id = Int(path[1].dropFirst(2)), (1...32).contains(id),
+              path[1] == "ch\(id)" else { return nil }
+        let field = String(path[2])
         let start = end + 3
-        switch (kind, path[2]) {
-        case ("PV", "volume"), ("PV", "mute"):
+        func number() throws -> Double {
             guard body.count == start + 4 else { throw PreSonusError.format }
-            let value = Double(Float(bitPattern: PreSonusWire.uint32(body, at: start)))
-            if path[2] == "volume", (0...1).contains(value) { return .level(channel: id, value: value) }
-            if path[2] == "mute", value == 0 || value == 1 { return .mute(channel: id, muted: value == 1) }
-            throw PreSonusError.format
-        case ("PS", "name"), ("PS", "username"):
+            return Double(Float(bitPattern: PreSonusWire.uint32(body, at: start)))
+        }
+        func label() throws -> String {
             guard body.count > start, body.last == 0 else { throw PreSonusError.format }
-            let label = String(decoding: body[start..<(body.count - 1)], as: UTF8.self)
-            return .name(channel: id, name: label.isEmpty ? "Ch. \(id)" : label)
-        default: return nil
+            return String(decoding: body[start..<(body.count - 1)], as: UTF8.self)
+        }
+        switch (path[0], kind, field) {
+        case ("line", "PV", "volume"):
+            let value = try number()
+            guard (0...1).contains(value) else { throw PreSonusError.format }
+            return .channel(.level(channel: id, value: value))
+        case ("line", "PV", "mute"):
+            let value = try number()
+            guard value == 0 || value == 1 else { throw PreSonusError.format }
+            return .channel(.mute(channel: id, muted: value == 1))
+        case ("line", "PV", _) where field.hasPrefix("aux"):
+            guard let mix = Int(field.dropFirst(3)), (1...16).contains(mix), field == "aux\(mix)" else { return nil }
+            let value = try number()
+            guard (0...1).contains(value) else { throw PreSonusError.format }
+            return .channel(.sendLevel(mix: mix, channel: id, value: value))
+        case ("line", "PS", "name"), ("line", "PS", "username"):
+            let name = try label()
+            return .channel(.name(channel: id, name: name.isEmpty ? "Ch. \(id)" : name))
+        case ("aux", "PV", "busmode"), ("aux", "PV", "link"), ("aux", "PV", "linkmaster"):
+            return try .mixNumber(mix: id, field: field, value: number())
+        case ("aux", "PS", "name"), ("aux", "PS", "username"):
+            return try .mixLabel(mix: id, field: field, value: label())
+        default:
+            return nil
         }
     }
 }

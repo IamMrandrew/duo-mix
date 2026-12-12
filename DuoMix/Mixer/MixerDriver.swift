@@ -1,5 +1,10 @@
 import Foundation
 
+struct MixerIdentity: Equatable, Sendable {
+    let name: String
+    let serial: String?
+}
+
 enum MixerMix: Hashable, Identifiable {
     case main, aux(Int)
 
@@ -33,11 +38,17 @@ enum MixerEvent {
 @MainActor
 protocol MixerDriver: AnyObject {
     var onEvent: ((MixerEvent) -> Void)? { get set }
+    /// Identity supplied by the same subscription as the current snapshot.
+    var mixerIdentity: MixerIdentity? { get }
     func start()
     func stop()
     func setLevel(_ value: Double, channel: Int)
     func setSendLevel(_ value: Double, channel: Int, mix: Int)
     func setMute(_ muted: Bool, channel: Int)
+}
+
+extension MixerDriver {
+    var mixerIdentity: MixerIdentity? { nil }
 }
 
 enum MixerStatus: Equatable {

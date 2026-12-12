@@ -4,7 +4,7 @@
 
 Open `DuoMix.xcodeproj` in Xcode 27.2, choose the **DuoMix** scheme, select an iPhone Duo simulator, and press **Run**. The app also supports iOS and iPadOS 17 or later. For a physical device, choose your team in **Signing & Capabilities**.
 
-The app opens in **Demo**. Drag anywhere on a channel’s fader lane to move the Chisel grip. A tap on the lane or channel name selects it. Tap **Mute** to mute that input. The bank fits as many whole strips as the window allows, with a 72-point minimum at standard text sizes. Use the arrows to page through the inputs.
+First launch opens in **Demo**. Drag anywhere on a channel’s fader lane to move the Chisel grip. A tap on the lane or channel name selects it. Tap **Mute** to mute that input. The bank fits as many whole strips as the window allows, with a 72-point minimum at standard text sizes. Use the arrows to page through the inputs.
 
 Tap **Main** beside the connection button to choose a mix. For example, select **Mix 1** and move the vocal fader to change how much vocal goes to that output. Switch back to **Main** to control the front-of-house mix. The picker changes the view on this phone. It sends no command to the desk. The meters continue to show input signal in every mix. Input mute is available on Main.
 
@@ -27,7 +27,30 @@ The line across the grip marks the fader setting. The meter beside it and the dB
 5. Drop Wi-Fi briefly, change the unused input at the desk, then restore Wi-Fi. If the automatic retries finish first, tap **Offline** and reconnect. The first values after reconnect should match the desk. If a check fails, record the console firmware, input number, app status, which control you moved, and what the other end showed.
 6. To test a monitor send, select the same numbered Aux mix independently on the phone and the console. Note the send level of an unused input. Move that send a small amount on the phone and check the desk, then move it back on the desk and check the phone. Return to **Main** and confirm the input still has its original Main setting.
 
-The **Demo** session runs locally. **Connecting** waits for the subscription reply and initial channel state. When you move a live control, **Awaiting desk** marks the value you requested. A matching console update confirms it. If a change stays unconfirmed for two seconds after your last input, the app opens a fresh read-only sync and displays the desk's actual settings. Every new connection starts without replaying earlier commands.
+The **Demo** session runs locally. **Connecting** waits for the subscription reply and initial channel state. When you move a live control, **Awaiting desk** marks the value you requested. A matching console update confirms it. If a change stays unconfirmed for two seconds after your last input, the app uses the saved identity to open a fresh sync and display the desk’s actual settings. A desk without a serial requires manual selection. Every new connection starts without replaying earlier commands.
+
+## Returning to a mixer
+
+On the first connection after upgrading from build 9, select your mixer once. Duo Mix saves its console serial number and last working address when the desk supplies both. It reads the desk again on the next launch and enables faders after the serial matches. If the saved address fails or belongs to another desk, Duo Mix checks the local network for the saved serial. A missing or ambiguous match leaves the controls offline. The phone stores connection details only. All mix levels come from the desk.
+
+**Use Demo** and **Disconnect** pause automatic connection. Open the connection menu and choose **Reconnect to** your saved mixer to resume. A mixer that supplies no usable serial can still be selected manually.
+
+### Device permissions
+
+With the phone connected, open **UCNET → Permissions → Device/User** on the console and inspect the selected device’s **Mix** assignment. PreSonus documents FOH and restricted access for its official controllers. Duo Mix identifies its installation separately and currently does not display a permission map. Confirm any restriction on your firmware before relying on it. [StudioLive console manual, section 9.4.2](https://pae-web.presonusmusic.com/downloads/products/pdf/OM_StudioLive-Series-III-Consoles_EN.pdf#page=91)
+
+### What a fader sends
+
+The control connection uses UCNET over TCP. The app first sends `JM Subscribe`. The desk supplies `JM SubscriptionReply` and a compressed `Synchronize` state containing channels and fader positions. Those two parts can arrive in either order.
+
+For an example of the binary messages, these decoded fields come from a published Series III recording of input 1 moving through the middle of its travel. [Recorded fader exchange](https://github.com/featherbear/presonus-studiolive-api/blob/7e9239cd64de21fab03168fc57503144061bdf6c/dumps/line_ch1_volume%200-100.pcapng)
+
+| Direction | Message | Meaning |
+| --- | --- | --- |
+| Controller → desk | `PV  line/ch1/volume  ≈ 0.50000` | Set input 1’s Main fader to half travel. |
+| Desk → controller | `MS/fdrs  LINE[0] = 32767` | The first input now reads 32767 / 65535, or 49.999% travel. |
+
+Choosing **Mix 1** on the phone only changes the view. Moving the same input then targets `line/ch1/aux1`. Incoming audio level uses a separate UDP meter stream.
 
 ## Driver design
 

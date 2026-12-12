@@ -1,8 +1,192 @@
+import Combine
 import XCTest
 @testable import DuoMix
 
 @MainActor
 final class MixerStoreTests: XCTestCase {
+    func testVerifiedDeskRestoresFromFreshSnapshotOnLaunchAndCanBePaused() {
+        let defaults = UserDefaults(suiteName: UUID().uuidString)!
+        let original = SpyDesk(), restored = SpyDesk(), resumed = SpyDesk()
+        let first = MixerStore(defaults: defaults, makeDriver: { _, _ in original })
+        first.host = "192.0.2.20"
+        first.port = "53123"
+        first.connect()
+        original.emitSnapshot(sends: [1: 0.25])
+        first.selectMix(.aux(1))
+        first.setLevel(0.9, channel: 2)
+
+        let second = MixerStore(defaults: defaults, makeDriver: { host, port in
+            XCTAssertEqual(host, "192.0.2.20")
+            XCTAssertEqual(port, 53123)
+            return restored
+        })
+        XCTAssertEqual(second.status, .connecting)
+        XCTAssertTrue(second.channels.isEmpty)
+        second.setMute(true, channel: 2)
+        restored.emitSnapshot(sends: [1: 0.55])
+        XCTAssertEqual(second.status, .live)
+        XCTAssertEqual(second.selectedMix, .main)
+        XCTAssertEqual(second.channels.first?.sends[1], 0.55)
+        XCTAssertTrue(restored.commands.isEmpty)
+        second.useDemo()
+
+        let third = MixerStore(defaults: defaults, makeDriver: { _, _ in resumed })
+        XCTAssertEqual(third.status, .demo)
+        XCTAssertEqual(third.savedMixerName, "Test desk")
+        third.suspend()
+        third.resume()
+        XCTAssertFalse(resumed.started)
+        third.reconnectSaved()
+        XCTAssertTrue(resumed.started)
+        resumed.emitSnapshot()
+        XCTAssertEqual(third.status, .live)
+        third.disconnect()
+        let afterDisconnect = MixerStore(defaults: defaults, makeDriver: { _, _ in XCTFail("Explicitly disconnected"); return SpyDesk() })
+        XCTAssertEqual(afterDisconnect.status, .demo)
+    }
+
+    func testNewAddressIsDiscoveredBySerialThenVerifiedAgainBeforeMixing() async {
+        let defaults = UserDefaults(suiteName: UUID().uuidString)!
+        let original = SpyDesk()
+        let first = MixerStore(defaults: defaults, makeDriver: { _, _ in original })
+        first.host = "192.0.2.20"
+        first.connect()
+        original.emitSnapshot()
+
+        let impostor = SpyDesk(), relocated = SpyDesk()
+        impostor.mixerIdentity = MixerIdentity(name: "Test desk", serial: "other-unit")
+        let opened = expectation(description: "Located saved desk on its new address")
+        relocated.onStart = { opened.fulfill() }
+        let store = MixerStore(defaults: defaults, findMixer: { serial, port in
+            XCTAssertEqual(serial, "unit-01")
+            XCTAssertEqual(port, 53000)
+            return DiscoveredMixer(name: "Test desk", host: "192.0.2.99", port: port, serial: serial)
+        }, makeDriver: { host, _ in host == "192.0.2.20" ? impostor : relocated })
+        let stale = impostor.onEvent
+        impostor.emitSnapshot()
+        XCTAssertTrue(impostor.stopped)
+        store.setLevel(0.9, channel: 2)
+        XCTAssertTrue(impostor.commands.isEmpty)
+        await fulfillment(of: [opened], timeout: 3)
+        XCTAssertFalse(store.canMix)
+        stale?(.snapshot([MixerChannel(id: 1, name: "Other", level: 1, isMuted: true)]))
+        XCTAssertTrue(store.channels.isEmpty)
+        relocated.emitSnapshot()
+        XCTAssertEqual(store.status, .live)
+        XCTAssertEqual(store.host, "192.0.2.99")
+        XCTAssertTrue(relocated.commands.isEmpty)
+        XCTAssertEqual(defaults.string(forKey: "mixerHost"), "192.0.2.99")
+        let restarted = MixerStore(defaults: defaults, makeDriver: { host, _ in
+            XCTAssertEqual(host, "192.0.2.99")
+            return SpyDesk()
+        })
+        XCTAssertEqual(restarted.status, .connecting)
+    }
+
+    func testMissingOrMismatchedSerialOnDiscoveredEndpointKeepsControlsOffline() async {
+        let defaults = UserDefaults(suiteName: UUID().uuidString)!
+        let original = SpyDesk()
+        let first = MixerStore(defaults: defaults, makeDriver: { _, _ in original })
+        first.host = "192.0.2.20"
+        first.connect()
+        original.emitSnapshot()
+
+        let missing = SpyDesk(), wrong = SpyDesk()
+        missing.mixerIdentity = nil
+        wrong.mixerIdentity = MixerIdentity(name: "Test desk", serial: "other-unit")
+        let opened = expectation(description: "Try the discovered address")
+        wrong.onStart = { opened.fulfill() }
+        let store = MixerStore(defaults: defaults, findMixer: { serial, port in
+            DiscoveredMixer(name: "Test desk", host: "192.0.2.99", port: port, serial: serial)
+        }, makeDriver: { host, _ in host == "192.0.2.20" ? missing : wrong })
+        missing.emitSnapshot()
+        await fulfillment(of: [opened], timeout: 3)
+        wrong.emitSnapshot()
+        XCTAssertTrue(wrong.stopped)
+        XCTAssertFalse(store.canMix)
+        XCTAssertTrue(store.channels.isEmpty)
+        XCTAssertEqual(defaults.string(forKey: "mixerHost"), "192.0.2.20")
+        XCTAssertEqual(store.savedMixerName, "Test desk")
+    }
+
+    func testDemoCancelsInFlightDiscoveryAndLegacyAddressRequiresSelection() async {
+        let defaults = UserDefaults(suiteName: UUID().uuidString)!
+        defaults.set("192.0.2.20", forKey: "mixerHost")
+        let desk = SpyDesk()
+        let discoveryStarted = expectation(description: "Discovery started")
+        var finishDiscovery: CheckedContinuation<DiscoveredMixer?, Never>?
+        var connections = 0
+        let store = MixerStore(defaults: defaults, findMixer: { _, _ in
+            await withCheckedContinuation {
+                finishDiscovery = $0
+                discoveryStarted.fulfill()
+            }
+        }, makeDriver: { _, _ in connections += 1; return desk })
+        XCTAssertEqual(store.status, .demo)
+        XCTAssertEqual(connections, 0)
+        XCTAssertEqual(store.host, "192.0.2.20")
+        store.connect()
+        desk.emitSnapshot()
+        store.suspend()
+        store.resume()
+        desk.onEvent?(.failure("Old address timed out"))
+        await fulfillment(of: [discoveryStarted], timeout: 3)
+        store.useDemo()
+        finishDiscovery?.resume(returning: DiscoveredMixer(name: "Test desk", host: "192.0.2.99", port: 53000, serial: "unit-01"))
+        await Task.yield()
+        XCTAssertEqual(store.status, .demo)
+        XCTAssertEqual(connections, 2)
+    }
+
+    func testManualDeskWithoutSerialWorksOnlyForExplicitSession() {
+        let defaults = UserDefaults(suiteName: UUID().uuidString)!
+        let desk = SpyDesk()
+        desk.mixerIdentity = MixerIdentity(name: "Anonymous", serial: nil)
+        let store = MixerStore(defaults: defaults, makeDriver: { _, _ in desk })
+        store.host = "192.0.2.20"
+        store.connect()
+        desk.emitSnapshot()
+        XCTAssertEqual(store.status, .live)
+        store.setMute(true, channel: 2)
+        XCTAssertEqual(desk.commands, ["mute 2 true"])
+        store.suspend()
+        store.resume()
+        XCTAssertFalse(store.canMix)
+        let next = MixerStore(defaults: defaults, makeDriver: { _, _ in XCTFail("No serial was saved"); return SpyDesk() })
+        XCTAssertEqual(next.status, .demo)
+    }
+
+    func testDisconnectAfterDiscoveryMissPausesSavedMixerAcrossForegroundAndLaunch() async {
+        let defaults = UserDefaults(suiteName: UUID().uuidString)!
+        let original = SpyDesk()
+        let first = MixerStore(defaults: defaults, makeDriver: { _, _ in original })
+        first.host = "192.0.2.20"
+        first.connect()
+        original.emitSnapshot()
+        let absent = SpyDesk()
+        var attempts = 0
+        let store = MixerStore(defaults: defaults, findMixer: { _, _ in nil }, makeDriver: { _, _ in
+            attempts += 1
+            return absent
+        })
+        let unavailable = expectation(description: "Saved mixer unavailable after bounded lookup")
+        let observer = store.$status.sink { if case .offline = $0 { unavailable.fulfill() } }
+        absent.onEvent?(.failure("No response"))
+        await fulfillment(of: [unavailable], timeout: 3)
+        observer.cancel()
+        XCTAssertFalse(store.canMix)
+        store.disconnect()
+        store.suspend()
+        store.resume()
+        XCTAssertEqual(attempts, 1)
+        let next = MixerStore(defaults: defaults, makeDriver: { _, _ in
+            XCTFail("A canceled connection must not restart on launch")
+            return SpyDesk()
+        })
+        XCTAssertEqual(next.status, .demo)
+        XCTAssertEqual(next.savedMixerName, "Test desk")
+    }
+
     func testDemoMixesKeepIndependentLevelsAcrossSwitchingAndResume() throws {
         let store = makeStore { _, _ in SpyDesk() }
         XCTAssertEqual(store.mixes, [.main] + (1...16).map(MixerMix.aux))
@@ -220,6 +404,7 @@ final class MixerStoreTests: XCTestCase {
 
 @MainActor
 private final class SpyDesk: MixerDriver {
+    var mixerIdentity: MixerIdentity? = MixerIdentity(name: "Test desk", serial: "unit-01")
     var onEvent: ((MixerEvent) -> Void)?
     var onStart: (() -> Void)?
     var started = false

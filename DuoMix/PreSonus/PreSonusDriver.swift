@@ -5,6 +5,7 @@ import Network
 @MainActor
 final class PreSonusDriver: MixerDriver {
     var onEvent: ((MixerEvent) -> Void)?
+    private(set) var mixerIdentity: MixerIdentity?
 
     private let host: String
     private let port: UInt16
@@ -63,6 +64,7 @@ final class PreSonusDriver: MixerDriver {
     }
 
     func stop() {
+        mixerIdentity = nil
         deadline?.cancel()
         keepAlive?.cancel()
         deadline = nil
@@ -210,13 +212,16 @@ final class PreSonusDriver: MixerDriver {
                         for event in try result.get() {
                             guard self.connection === peer else { return }
                             if case .snapshot(let channels) = event {
+                                self.mixerIdentity = decoder.mixerIdentity
                                 self.writableChannels = Set(channels.map(\.id))
                                 self.writableSends = Dictionary(uniqueKeysWithValues: channels.map { ($0.id, Set($0.sends.keys)) })
                                 self.deadline?.cancel()
                                 self.deadline = nil
-                                self.startMetering(from: peer)
                             }
                             self.onEvent?(event)
+                            if case .snapshot = event, self.connection === peer {
+                                self.startMetering(from: peer)
+                            }
                         }
                         if let error { throw error }
                         guard self.connection === peer else { return }

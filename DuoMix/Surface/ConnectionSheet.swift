@@ -40,7 +40,19 @@ struct ConnectionSheet: View {
                     }
                     .accessibilityIdentifier("use-demo")
                 }
-                if !sessionActive { discoverySection }
+                if !sessionActive {
+                    if let name = store.savedMixerName {
+                        Section {
+                            Button("Reconnect to \(name)") {
+                                field = nil
+                                discovery.stop()
+                                store.reconnectSaved()
+                            }
+                            .accessibilityIdentifier("reconnect-saved")
+                        }
+                    }
+                    discoverySection
+                }
                 Section {
                     LabeledContent("Mixer") {
                         Text("StudioLive 32SX").foregroundStyle(.secondary)
@@ -123,7 +135,9 @@ struct ConnectionSheet: View {
                 Button {
                     store.host = mixer.host
                     store.port = String(mixer.port)
-                    connect()
+                    field = nil
+                    discovery.stop()
+                    store.connect(expectedSerial: mixer.serial)
                 } label: {
                     HStack {
                         VStack(alignment: .leading) {

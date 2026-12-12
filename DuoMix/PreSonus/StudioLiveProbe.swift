@@ -3,7 +3,7 @@ import Network
 
 enum StudioLiveProbe {
     /// Identify one candidate from its UCNET subscription reply and synchronized input state.
-    static func identify(host: String, port: UInt16, interface: NWInterface?, clientID: String) async throws -> String? {
+    static func identify(host: String, port: UInt16, interface: NWInterface?, clientID: String) async throws -> MixerIdentity? {
         try Task.checkCancellation()
         guard port > 0, let endpointPort = NWEndpoint.Port(rawValue: port) else { return nil }
         let parameters = NWParameters(tls: nil, tcp: NWProtocolTCP.Options())
@@ -26,7 +26,7 @@ private final class Handshake: @unchecked Sendable {
     private let decoder = PreSonusStream()
     private var byteCount = 0
     private var cancelled = false
-    private var continuation: CheckedContinuation<String?, Error>?
+    private var continuation: CheckedContinuation<MixerIdentity?, Error>?
     private var timeout: DispatchWorkItem?
 
     init(peer: NWConnection, request: Data) {
@@ -34,7 +34,7 @@ private final class Handshake: @unchecked Sendable {
         self.request = request
     }
 
-    func start(_ continuation: CheckedContinuation<String?, Error>) {
+    func start(_ continuation: CheckedContinuation<MixerIdentity?, Error>) {
         queue.async {
             guard !self.cancelled else {
                 continuation.resume(throwing: CancellationError())
@@ -88,7 +88,7 @@ private final class Handshake: @unchecked Sendable {
                 }
                 for event in events {
                     if case .snapshot = event {
-                        self.finish(.success(self.decoder.mixerName ?? "StudioLive"))
+                        self.finish(.success(self.decoder.mixerIdentity))
                         return
                     }
                 }
@@ -106,7 +106,7 @@ private final class Handshake: @unchecked Sendable {
         }
     }
 
-    private func finish(_ result: Result<String?, Error>) {
+    private func finish(_ result: Result<MixerIdentity?, Error>) {
         guard let continuation else { return }
         self.continuation = nil
         timeout?.cancel()

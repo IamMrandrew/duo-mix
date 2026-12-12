@@ -48,7 +48,10 @@ enum DeskWire {
         return feed
     }
 
-    static func sendInitialState(to peer: NWConnection, withMixes: Bool = false) {
+    enum Configuration { case main, auxes, savedMixer }
+
+    static func sendInitialState(to peer: NWConnection, configuration: Configuration = .main,
+                                 faderUpdate: Float = 0.25) {
         let reply = Data(#"{"id":"SubscriptionReply"}"#.utf8)
         // Python zlib.compress of UBJSON Synchronize, children.line.children.ch1.values
         // containing name/username "Kick", Float32 volume 0.5 and Float32 mute 0.
@@ -56,7 +59,15 @@ enum DeskWire {
         // Same input with aux1 at 0.625 and aux2 at 0.125. Both aux masters report
         // busmode 0 and link 0. Each input send is a sibling of its Main volume.
         let sends = "eJyVjl0KwjAQhIuNP+gleoXmAHoA8ansAWKykNAkhaSRavDuJqYPBVFwn2Zn4JuJsFKig0N3t1y6waoHwo5LpYVDG4FoZTEunZrLNsLmxnRAn5Lg0VlmsANyVrxPyaCDQXGqqgqICSOK6i1ZmFpxamZJxTG5z3RQp/dXBSn49UVNTbssnJ28sS8l+ywN8yO6YmyvwZtBlA25i0v6BU0/0PQfdL4XVUtoyA=="
-        let state = Data(base64Encoded: withMixes ? sends : main)!
+        // A one-input desk with global.values.mixer_serial and mixer_name.
+        let identified = "eJxNjE0KwjAUhIOGImrv4AUK9gSuuhARxPSBO4nJwz7MD6SNqMG7G+mmsxrmY74EM9ICVuLtVBe8ow/CQnVkdECXgBtymKbLXHV1guIpTcQ+k9hjcNKiAH4g9cjEm2hR7xhjwG0cUOfGvjlQ3I2/STO5ry29MFyzg6QRULaNaKvj/tKcq20Ny5GO+vIUpBpI4SZ4b/++HxftQUs="
+        let encoded: String
+        switch configuration {
+        case .main: encoded = main
+        case .auxes: encoded = sends
+        case .savedMixer: encoded = identified
+        }
+        let state = Data(base64Encoded: encoded)!
         func withLength(_ content: Data) -> Data {
             precondition(content.count < 256)
             return Data([UInt8(content.count), 0, 0, 0]) + content
@@ -67,8 +78,9 @@ enum DeskWire {
                                UInt8(state.count), 0, 0, 0, UInt8(part.count), 0, 0, 0])
             return frame("CK", header + state[part])
         }
+        let levelBytes = withUnsafeBytes(of: faderUpdate.bitPattern.littleEndian) { Data($0) }
         let frames = chunk(0..<40) + chunk(40..<state.count) + frame("JM", withLength(reply))
-            + frame("PV", Data("line/ch1/volume".utf8) + [0, 0, 0, 0, 0, 0x80, 0x3e])
+            + frame("PV", Data("line/ch1/volume".utf8) + [0, 0, 0] + levelBytes)
             + frame("PV", Data("line/ch1/mute".utf8) + [0, 0, 0, 0, 0, 0x80, 0x3f])
         peer.send(content: frames.prefix(3), completion: .contentProcessed { error in
             if let error { XCTFail("Sending desk header failed: \(error)") }

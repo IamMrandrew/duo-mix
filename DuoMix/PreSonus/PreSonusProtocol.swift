@@ -60,7 +60,7 @@ final class PreSonusStream: @unchecked Sendable {
     private var chunkTotal = 0
     private var acknowledged = false
     private var snapshot: PreSonusSnapshot?
-    private var confirmedName: String?
+    private var confirmedIdentity: MixerIdentity?
     private enum Update {
         case channel(MixerEvent)
         case mixNumber(mix: Int, field: String, value: Double)
@@ -73,7 +73,7 @@ final class PreSonusStream: @unchecked Sendable {
     private var sends = [Int: Set<Int>]()
     private var activeMixes = Set<Int>()
 
-    var mixerName: String? { lock.withLock { confirmedName } }
+    var mixerIdentity: MixerIdentity? { lock.withLock { confirmedIdentity } }
 
     func feed(_ data: Data) throws -> [MixerEvent] {
         lock.lock()
@@ -120,11 +120,15 @@ final class PreSonusStream: @unchecked Sendable {
         default: return
         }
         if acknowledged, let state = snapshot {
+            // A single TCP connection must never mix snapshots from different desks.
+            if let previous = confirmedIdentity, previous.serial != state.identity.serial {
+                throw PreSonusError.snapshot
+            }
             inputs = Set(state.channels.map(\.id))
             buses = state.buses
             sends = Dictionary(uniqueKeysWithValues: state.channels.map { ($0.id, Set($0.sends.keys)) })
             activeMixes = Set(sends.values.joined())
-            confirmedName = state.mixerName
+            confirmedIdentity = state.identity
             events.append(.snapshot(state.channels))
             if !activeMixes.isEmpty { events.append(.mixNames(mixNames)) }
             let linked = state.linkedMixes.filter { activeMixes.contains($0.key) }

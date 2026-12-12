@@ -3,6 +3,7 @@ import XCTest
 final class MixerSurfaceTests: XCTestCase {
     func testSwitchToMixAdjustSendAndReturnToMain() throws {
         let app = XCUIApplication()
+        app.launchArguments = ["-pauseSavedMixer", "YES"]
         app.launch()
         continueAfterFailure = false
         let selector = app.buttons["mix-selector"]
@@ -55,6 +56,7 @@ final class MixerSurfaceTests: XCTestCase {
 
     func testPracticeMixSelectionMuteFinePadAndBanking() {
         let app = XCUIApplication()
+        app.launchArguments = ["-pauseSavedMixer", "YES"]
         app.launch()
         continueAfterFailure = false
         let snare = app.buttons["channel-2"]

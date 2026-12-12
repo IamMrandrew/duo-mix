@@ -6,7 +6,7 @@ Control a PreSonus StudioLive 32SX from your iPhone Duo, iPad, or iPhone. Adjust
 
 1. Connect the mixer’s **Control** port to your router. Join its Wi-Fi on your phone.
 2. Tap **Demo → Scan for mixers** and select your 32SX. Allow Local Network access if prompted.
-3. When **Live** appears, tap **Main** to choose a mix. Drag a channel fader to change its level in that mix.
+3. When **Live** appears, tap **Main** to choose a mix. The next launch reconnects to this desk if it reported a serial number.
 
 ![Duo Mix in tabletop mode, with eight Main faders above the fold and the Kick fine-control pad below.](docs/duo-demo.png)
 

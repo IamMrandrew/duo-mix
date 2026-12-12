@@ -26,7 +26,7 @@ struct PreSonusMixBus {
 struct PreSonusSnapshot {
     static let maximumSize = 8 * 1024 * 1024
     let channels: [MixerChannel]
-    let mixerName: String?
+    let identity: MixerIdentity
     let buses: [Int: PreSonusMixBus]
     let linkedMixes: [Int: Int]
 
@@ -51,6 +51,7 @@ struct PreSonusSnapshot {
                 }
                 let global = tree["children"]?["global"]?["values"]
                 let name = displayName(global?["mixer_name"]?.string) ?? displayName(global?["devicename"]?.string)
+                let identity = MixerIdentity(name: name ?? "StudioLive", serial: serialNumber(global?["mixer_serial"]?.string))
                 let outputs = tree["children"]?["aux"]?["children"]?.object ?? [:]
                 var buses = [Int: PreSonusMixBus]()
                 for mix in 1...16 {
@@ -75,7 +76,7 @@ struct PreSonusSnapshot {
                         linked[mix] = partner
                     }
                 }
-                return Self(channels: try channels(in: inputs, auxes: auxes), mixerName: name,
+                return Self(channels: try channels(in: inputs, auxes: auxes), identity: identity,
                             buses: buses, linkedMixes: linked)
             }
             guard status == Z_BUF_ERROR else { throw PreSonusError.snapshot }
@@ -89,6 +90,18 @@ struct PreSonusSnapshot {
               !name.isEmpty, name.utf8.count <= 256,
               name.rangeOfCharacter(from: .controlCharacters) == nil else { return nil }
         return name
+    }
+
+    private static func serialNumber(_ raw: String?) -> String? {
+        // The recorded 16R reports an ASCII serial containing letters and digits.
+        // Uninitialized values such as "00000000" or "N/A" cannot identify a desk.
+        guard let serial = displayName(raw), serial.utf8.count <= 128,
+              serial.contains(where: \.isNumber),
+              serial.contains(where: { $0 != "0" && $0 != "-" }),
+              serial.allSatisfy({ $0.isASCII && ($0.isNumber || $0.isLetter || $0 == "-") }) else {
+            return nil
+        }
+        return serial
     }
 
     private static func channels(in inputs: [String: UBValue], auxes: [Int]) throws -> [MixerChannel] {

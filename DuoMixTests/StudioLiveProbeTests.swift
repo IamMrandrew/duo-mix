@@ -22,18 +22,19 @@ final class StudioLiveProbeTests: XCTestCase {
         }
         defer { listener.cancel() }
         let found = try await identify(listener)
-        XCTAssertEqual(found, "StudioLive")
+        XCTAssertEqual(found, MixerIdentity(name: "StudioLive", serial: nil))
         await fulfillment(of: [closed], timeout: 3)
     }
 
-    func testReportsDeskNicknameThenModelWhenNicknameIsBlank() async throws {
-        // Independent compressed Synchronize fixtures. Both name fields are at
-        // children.global.values, matching a recorded StudioLive 16R snapshot.
+    func testReportsConsoleSerialAndIgnoresUninitializedSerial() async throws {
+        // Independent UBJSON fixtures use the string field observed in the 16R recording.
         let fixtures = [
-            ("eJxNjTsKAjEYBoMui6yFeINcQT2AnVgIFmnsJCY/5oM8ICbBNeTuLtrsVANTTMUCWmAtRq9MDB4fwkoZWB3JV/RPGx7STlKkzfSqGBzeFO9eOhLYci6kVynLOPLT9cw5Bk0Fiv59I1LWCBcU4oe9uLWGzsJTnT+Wyuxmg74Emx3pI2MMncuJ9GSs/fgCq7U9hA==", "Sanctuary FOH"),
-            ("eJxNjDEOAiEUBVE3G4OFV/AK6gG8gB2NnUH+j7zkA8nuQlTC3d1os1PNNFOxBhnszDs6P6SID2PrPIQGjhX9U9LDyizFSuaxQge8eLhHG9hgpaGJCxz/e2+mTEhXFD6cT+bWGjpB5Lp8bpw/LoZ9SZID00UphS7kiWk21X58ARCCOEc=", "StudioLive 32SX")
+            ("eJxNjcsKgkAYhYcSiTJ6BR8htX27aCG0mI27mGZ+8sBcYHQkG3r3FDee1ce5cCI2UBwHPlrZemfxJexkC6082YhEw1JcO1vZFhHpIHSgbgangyF1ZYwhMaEnNRH7TUL61u4l9Kq9N/iQf1phiOPIhZV9EH7Mb4879ooGSFqyE++DgqsxUF6VvEG2LDvyEJoj43XRnCcVZXWZz/7jdkXz",
+             MixerIdentity(name: "Sanctuary FOH", serial: "SL1X00001234")),
+            ("eJxNjEsKwjAURYMtpVTBLWQJfhbgBpxl4kxi8rAXXhJIm6AG925LHfSMLofDLdjAKmzV25s+Bo8PoTU92EbyBTXDU1mbyvTHgiZrTjTMI3ByZC9CCNQujWSnJb4TaJ4cHppXdefwonj32pFCJaVEZynD0GL2akwW4YpM8nxSN+yWfqAIzQrt4c98/wPx/kBc",
+             MixerIdentity(name: "StudioLive 32SX", serial: nil))
         ]
-        for (base64, name) in fixtures {
+        for (base64, identity) in fixtures {
             let state = try XCTUnwrap(Data(base64Encoded: base64))
             let reply = Data(#"{"id":"SubscriptionReply"}"#.utf8)
             let frames = DeskWire.frame("ZB", Data([UInt8(state.count), 0, 0, 0]) + state)
@@ -48,8 +49,20 @@ final class StudioLiveProbeTests: XCTestCase {
             }
             defer { listener.cancel() }
             let found = try await identify(listener)
-            XCTAssertEqual(found, name)
+            XCTAssertEqual(found, identity)
         }
+    }
+
+    @MainActor
+    func testSavedMixerLookupRequiresOneMatchingSerial() {
+        let old = DiscoveredMixer(name: "FOH", host: "192.0.2.1", port: 53000, serial: "OTHER-1")
+        let moved = DiscoveredMixer(name: "New name", host: "192.0.2.2", port: 53001, serial: "SAVED-1")
+        let duplicate = DiscoveredMixer(name: "FOH", host: "192.0.2.3", port: 53000, serial: "SAVED-1")
+        XCTAssertNil(MixerDiscovery.uniqueMixer(serial: "SAVED-1", among: [old]))
+        let found = MixerDiscovery.uniqueMixer(serial: "SAVED-1", among: [old, moved])
+        XCTAssertEqual(found?.host, moved.host)
+        XCTAssertEqual(found?.port, moved.port)
+        XCTAssertNil(MixerDiscovery.uniqueMixer(serial: "SAVED-1", among: [moved, duplicate]))
     }
 
     func testRejectsUnrelatedTCPService() async throws {
@@ -82,7 +95,7 @@ final class StudioLiveProbeTests: XCTestCase {
         await fulfillment(of: [closed], timeout: 3)
     }
 
-    private func identify(_ listener: NWListener) async throws -> String? {
+    private func identify(_ listener: NWListener) async throws -> MixerIdentity? {
         let port = try XCTUnwrap(listener.port).rawValue
         return try await StudioLiveProbe.identify(host: "127.0.0.1", port: port,
                                                   interface: nil, clientID: "test-installation")

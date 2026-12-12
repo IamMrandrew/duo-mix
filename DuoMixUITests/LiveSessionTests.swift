@@ -44,6 +44,7 @@ final class LiveSessionTests: XCTestCase {
         let port = try XCTUnwrap(listener.port).rawValue
 
         let app = XCUIApplication()
+        app.launchArguments = ["-pauseSavedMixer", "YES"]
         app.launch()
         let connections = app.buttons["connections"]
         connections.tap()
@@ -98,6 +99,7 @@ final class LiveSessionTests: XCTestCase {
         defer { listener.cancel() }
         var connection: NWConnection?
         var allowFaderWrite = false
+        var lastSend: Data?
         listener.stateUpdateHandler = { state in
             if case .ready = state { ready.fulfill() }
             if case let .failed(error) = state { XCTFail("Desk listener failed: \(error)") }
@@ -110,13 +112,14 @@ final class LiveSessionTests: XCTestCase {
                 if type == "JM" {
                     let message = try XCTUnwrap(JSONSerialization.jsonObject(with: body.dropFirst(4)) as? [String: Any])
                     if message["id"] as? String == "Subscribe" {
-                        DeskWire.sendInitialState(to: peer, withMixes: true)
+                        DeskWire.sendInitialState(to: peer, configuration: .auxes)
                     }
                 } else if type == "PV" {
                     XCTAssertTrue(allowFaderWrite, "Opening the mixer and choosing a mix must only read the desk")
                     let end = try XCTUnwrap(body.firstIndex(of: 0))
                     let path = String(decoding: body[..<end], as: UTF8.self)
                     XCTAssertEqual(path, "line/ch1/aux1", "Only a send on Mix 1 should change")
+                    lastSend = body
                     peer.send(content: DeskWire.frame("PV", body), completion: .contentProcessed { error in
                         XCTAssertNil(error)
                     })
@@ -132,6 +135,7 @@ final class LiveSessionTests: XCTestCase {
         wait(for: [ready], timeout: 5)
         let app = XCUIApplication()
         app.launchEnvironment["DUOMIX_TEST_SCAN_PORT"] = String(try XCTUnwrap(listener.port).rawValue)
+        app.launchArguments = ["-pauseSavedMixer", "YES"]
         app.launch()
         let connections = app.buttons["connections"]
         connections.tap()
@@ -162,6 +166,18 @@ final class LiveSessionTests: XCTestCase {
         wait(for: [changed], timeout: 5)
         let afterDrag = try XCTUnwrap(fader.value as? String)
         XCTAssertNotEqual(afterDrag, "63%")
+        let sent = try XCTUnwrap(queue.sync { lastSend })
+        let bits = sent.suffix(4).reversed().reduce(UInt32(0)) { ($0 << 8) | UInt32($1) }
+        let level = Float(bitPattern: bits)
+        let trace = XCTAttachment(string: """
+            Local TCP test desk
+            App to desk: PV line/ch1/aux1 = \(level)
+            Desk to app: PV line/ch1/aux1 = \(level)
+            Reply bytes: \(DeskWire.frame("PV", sent).map { String(format: "%02x", $0) }.joined(separator: " "))
+            """)
+        trace.name = "Fader request and response"
+        trace.lifetime = .keepAlways
+        add(trace)
 
         select("mix-2")
         expectPosition("13%")

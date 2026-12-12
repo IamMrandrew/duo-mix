@@ -142,6 +142,10 @@ final class LiveSessionTests: XCTestCase {
         app.buttons["scan-mixers"].tap()
         let result = app.buttons["discovered-127.0.0.1"]
         XCTAssertTrue(result.waitForExistence(timeout: 10))
+        for _ in 0..<3 where !result.isHittable {
+            app.swipeUp()
+        }
+        XCTAssertTrue(result.isHittable, "The discovered mixer must be visible before selection")
         result.tap()
         let live = NSPredicate(format: "label == %@", "Mixer connection, Live")
         wait(for: [XCTNSPredicateExpectation(predicate: live, object: connections)], timeout: 10)
